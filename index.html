@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ZAIN.NET Full Debug Build — All Indicators Restored</title>
+<style>
+  :root{
+    --bg:#071024; --card:#0f1724; --muted:#9fb0c8; --text:#e6f2ff;
+    --accent:#22c55e; --danger:#ff6b6b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:Inter, Arial, Helvetica, sans-serif}
+  .wrap{max-width:1100px;margin:12px auto;padding:12px}
+  .card{background:var(--card);padding:12px;border-radius:10px;border:1px solid #122033;margin-bottom:12px}
+  .controls{display:grid;grid-template-columns:repeat(12,1fr);gap:8px}
+  input,select,button,textarea{width:100%;padding:8px;border-radius:8px;border:1px solid #21324a;background:#071822;color:var(--text)}
+  button.primary{background:linear-gradient(180deg,#0b6b4f,#0a5a42);border:none;color:#e9fff1;cursor:pointer}
+  #chart{height:360px;background:#041229;border-radius:8px}
+  .list{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+  @media(max-width:800px){ .list{grid-template-columns:1fr} .controls{grid-template-columns:repeat(6,1fr)} }
+  .coin{padding:10px;border-radius:8px;border:1px solid #16304a;background:linear-gradient(180deg,#071422,#081826)}
+  .small{font-size:13px;color:var(--muted)}
+  #log{white-space:pre-wrap;max-height:220px;overflow:auto;font-size:13px;background:#041427;padding:8px;border-radius:8px;border:1px solid #123044}
+  .mm-table{width:100%;border-collapse:collapse;margin-top:8px}
+  .mm-table th,.mm-table td{border:1px solid #16304a;padding:6px;font-size:12px;text-align:center}
+  .mm-table th{background:#0b1b30}
+  .link{color:#9fd1ff;text-decoration:underline;cursor:pointer}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h2 style="margin:0">ZAIN.NET — Full Debug Build</h2>
+      <div class="small">All indicators restored • Debug logging ON</div>
+    </div>
+    <div style="margin-top:8px" class="controls">
+      <div style="grid-column:span 3">
+        <label>Timeframes (pilih) 
+          <select id="tf" multiple>
+            <option value="1m">1m</option>
+            <option value="5m">5m</option>
+            <option value="15m">15m</option>
+            <option value="30m">30m</option>
+            <option value="1h" selected>1h</option>
+            <option value="4h" selected>4h</option>
+            <option value="1d" selected>1d</option>
+          </select>
+        </label>
+      </div>
+      <div style="grid-column:span 3"><label>Limit candles<input id="limit" type="number" value="300" min="50" max="1000"></label></div>
+      <div style="grid-column:span 2"><label>Top N<input id="topN" type="number" value="30" min="5" max="200"></label></div>
+      <div style="grid-column:span 2"><label>Capital Rp<input id="capital" type="number" value="1000000"></label></div>
+      <div style="grid-column:span 2"><label>IDR/USDT<input id="idrPerUSDT" type="number" value="15000"></label></div>
+
+      <div style="grid-column:span 12;display:flex;gap:8px;margin-top:8px">
+        <button class="primary" id="startBtn">Start Scan</button>
+        <button id="stopBtn">Stop</button>
+        <button id="clearBtn">Clear UI</button>
+        <button id="exportBtn">Export History</button>
+        <div style="margin-left:auto" class="small">Status: <span id="status">Idle</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px 0">Results — BTC on top, then by SCOR</h3>
+    <div id="list" class="list"></div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px 0">Chart & Details</h3>
+    <div id="chart">(chart preview disabled in debug)</div>
+    <div id="chartInfo" class="small" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin:0 0 8px 0">Log (Errors & Steps)</h3>
+    <div id="log">Ready. Press Start Scan.</div>
+  </div>
+</div>
+
+<script>
+/* ------------------------------
+   Full Debug Build — All Indicators
+   - No use of arr.at(-1) (compatibility)
+   - Global error catcher prints to #log
+   - Step-by-step logs for each indicator
+   ------------------------------ */
+
+const $ = s => document.querySelector(s);
+function now() { return new Date().toLocaleTimeString(); }
+function log(msg) {
+  const el = $('#log');
+  el.innerText += `\n${now()} • ${msg}`;
+  el.scrollTop = el.scrollHeight;
+  console.log(msg);
+}
+function fmt(n,d=2){ if(n===null||n===undefined||isNaN(n)) return '-'; return Number(n).toLocaleString('id-ID',{maximumFractionDigits:d}); }
+
+// Global error catcher
+window.onerror = function(msg, src, line, col, err) {
+  log(`GlobalError: ${msg} @ ${line}:${col}`);
+};
+
+// Compatibility helpers (safe last element)
+function last(arr){ return (arr && arr.length)? arr[arr.length-1] : null; }
+
+// Event bindings
+let abort = false;
+$('#startBtn').addEventListener('click', ()=>{ log('Start clicked'); abort = false; startScan(); });
+$('#stopBtn').addEventListener('click', ()=>{ abort = true; $('#status').innerText = 'Stopped'; log('User stopped scan'); });
+$('#clearBtn').addEventListener('click', ()=>{ $('#list').innerHTML = ''; $('#log').innerText = now()+' • Cleared UI'; $('#status').innerText='Idle'; });
+$('#exportBtn').addEventListener('click', ()=>{ exportHistory(); });
+
+// ------------------ Indicator implementations ------------------
+function SMA(data,p){
+  const out=[]; let s=0;
+  for(let i=0;i<data.length;i++){
+    s += data[i];
+    if(i>=p) s -= data[i-p];
+    out.push(i>=p-1 ? s/p : null);
+  }
+  return out;
+}
+function EMA(data,p){
+  const out=[]; if(!data || data.length===0) return out;
+  const k = 2/(p+1);
+  let prev = null;
+  for(let i=0;i<data.length;i++){
+    prev = prev === null ? data[i] : (data[i]-prev)*k + prev;
+    out.push(prev);
+  }
+  return out;
+}
+function RSI(closes,p=14){
+  const out = Array(closes.length).fill(null);
+  let g=0, l=0;
+  for(let i=1;i<closes.length;i++){
+    const d = closes[i] - closes[i-1];
+    const gg = Math.max(d,0), ll = Math.max(-d,0);
+    if(i <= p){
+      g += gg; l += ll;
+      if(i === p){
+        const rs = g / Math.max(l,1e-9);
+        out[i] = 100 - (100/(1+rs));
+      }
+    } else {
+      g = (g*(p-1) + gg)/p;
+      l = (l*(p-1) + ll)/p;
+      const rs = g / Math.max(l,1e-9);
+      out[i] = 100 - (100/(1+rs));
+    }
+  }
+  return out;
+}
+function ATR(highs,lows,closes,p=14){
+  const trs = [];
+  for(let i=0;i<closes.length;i++){
+    if(i === 0){ trs.push(highs[i]-lows[i]); continue; }
+    const tr = Math.max(highs[i]-lows[i], Math.abs(highs[i]-closes[i-1]), Math.abs(lows[i]-closes[i-1]));
+    trs.push(tr);
+  }
+  return SMA(trs,p);
+}
+function MACD(closes,fast=12,slow=26,sig=9){
+  const emaF = EMA(closes, fast);
+  const emaS = EMA(closes, slow);
+  const macd = [];
+  for(let i=0;i<closes.length;i++) macd.push((emaF[i]||0) - (emaS[i]||0));
+  const sigLine = EMA(macd, sig);
+  const hist = macd.map((v,i)=> v - (sigLine[i]||0));
+  return {macd, sig: sigLine, hist};
+}
+function BB(closes,p=20,m=2){
+  const sma = SMA(closes,p);
+  const out = [];
+  for(let i=0;i<closes.length;i++){
+    if(i < p-1) { out.push(null); continue; }
+    const slice = closes.slice(i-p+1, i+1);
+    const mean = sma[i];
+    let sd = 0;
+    for(const v of slice) sd += (v-mean)*(v-mean);
+    sd = Math.sqrt(sd / p);
+    out.push({upper: mean + m*sd, lower: mean - m*sd, mid: mean});
+  }
+  return out;
+}
+
+// Stochastic %K/%D
+function Stochastic(highs,lows,closes,kPeriod=14,dPeriod=3){
+  const kArr = [];
+  for(let i=0;i<closes.length;i++){
+    if(i < kPeriod-1){ kArr.push(null); continue; }
+    const highSlice = Math.max(...highs.slice(i-kPeriod+1, i+1));
+    const lowSlice = Math.min(...lows.slice(i-kPeriod+1, i+1));
+    const k = highSlice === lowSlice ? 50 : ((closes[i]-lowSlice)/(highSlice-lowSlice))*100;
+    kArr.push(k);
+  }
+  // Simple SMA for %D
+  const dArr = SMA(kArr.map(v=> v===null? 0 : v), dPeriod).map((v,i)=> kArr[i]===null? null : v);
+  return {k: kArr, d: dArr};
+}
+
+// ADX (basic)
+function ADX(highs,lows,closes,period=14){
+  const plusDM = [], minusDM = [], tr = [];
+  for(let i=1;i<closes.length;i++){
+    const up = highs[i] - highs[i-1];
+    const down = lows[i-1] - lows[i];
+    plusDM.push(up > down && up > 0 ? up : 0);
+    minusDM.push(down > up && down > 0 ? down : 0);
+    tr.push(Math.max(highs[i]-lows[i], Math.abs(highs[i]-closes[i-1]), Math.abs(lows[i]-closes[i-1])));
+  }
+  const smPlus = SMA(plusDM, period);
+  const smMinus = SMA(minusDM, period);
+  const smTr = SMA(tr, period);
+  const plusDI = smPlus.map((v,i)=> smTr[i] ? (v/smTr[i]) * 100 : 0);
+  const minusDI = smMinus.map((v,i)=> smTr[i] ? (v/smTr[i]) * 100 : 0);
+  const dx = plusDI.map((p,i)=> Math.abs(p - minusDI[i]) / Math.max(1e-9, (p + minusDI[i])) * 100 );
+  const adx = SMA(dx, period);
+  while(adx.length < closes.length) adx.unshift(null);
+  return {adx, plusDI, minusDI};
+}
+
+function OBV(closes, vols){
+  const out = [0];
+  for(let i=1;i<closes.length;i++){
+    if(closes[i] > closes[i-1]) out.push(out[out.length-1] + (vols[i]||0));
+    else if(closes[i] < closes[i-1]) out.push(out[out.length-1] - (vols[i]||0));
+    else out.push(out[out.length-1]);
+  }
+  return out;
+}
+
+function MFI(highs,lows,closes,vols,period=14){
+  const typical = closes.map((c,i)=> (highs[i] + lows[i] + closes[i]) / 3);
+  const rawMF = typical.map((t,i)=> t * (vols[i]||0));
+  const posMF = [], negMF = [];
+  for(let i=1;i<typical.length;i++){
+    if(typical[i] > typical[i-1]) { posMF.push(rawMF[i]); negMF.push(0); }
+    else { posMF.push(0); negMF.push(rawMF[i]); }
+  }
+  const posS = SMA(posMF, period);
+  const negS = SMA(negMF, period);
+  const mfi = posS.map((v,i)=> {
+    const num = v;
+    const den = (negS[i]||0);
+    if(den === 0) return 100;
+    return 100 - (100 / (1 + (num/den)));
+  });
+  while(mfi.length < closes.length) mfi.unshift(null);
+  return mfi;
+}
+
+// Pattern detection (simplified)
+function detectPatterns(normalized){
+  const len = normalized.length;
+  if(len < 20) return null;
+  const highs = normalized.map(k=> Number(k[2]));
+  const lows = normalized.map(k=> Number(k[3]));
+  const look = Math.min(12, len-1);
+  let lowerHighs = true, higherLows = true;
+  for(let i=1;i<look;i++){
+    if(highs[len-i] > highs[len-i-1]) lowerHighs = false;
+    if(lows[len-i] < lows[len-i-1]) higherLows = false;
+  }
+  if(lowerHighs && higherLows) return 'SymmetricTriangle_Bullish';
+  return null;
+}
+
+// ------------------ S/R helpers ------------------
+function findPivots(highs, lows, lookback=2){
+  const pivHigh = [], pivLow = [];
+  for(let i=lookback;i<highs.length-lookback;i++){
+    let isHigh = true, isLow = true;
+    for(let k=1;k<=lookback;k++){
+      if(!(highs[i] > highs[i-k] && highs[i] > highs[i+k])) isHigh = false;
+      if(!(lows[i] < lows[i-k] && lows[i] < lows[i+k])) isLow = false;
+    }
+    if(isHigh) pivHigh.push(highs[i]);
+    if(isLow) pivLow.push(lows[i]);
+  }
+  return {pivHigh, pivLow};
+}
+function clusterLevels(levels, eps=0.003){
+  if(!levels || levels.length === 0) return [];
+  const s = [...levels].sort((a,b)=> a-b);
+  const clusters = []; let c = [s[0]];
+  for(let i=1;i<s.length;i++){
+    if(Math.abs(s[i] - s[i-1]) / Math.max(1e-9, s[i-1]) <= eps) c.push(s[i]);
+    else { clusters.push(c.reduce((a,b)=>a+b,0)/c.length); c = [s[i]]; }
+  }
+  clusters.push(c.reduce((a,b)=>a+b,0)/c.length);
+  return clusters;
+}
+function nearestSR(levels, price){
+  if(!levels || levels.length===0) return {above:[], below:[]};
+  const above = levels.filter(x=>x>price).sort((a,b)=>a-b).slice(0,3);
+  const below = levels.filter(x=>x<price).sort((a,b)=>b-a).slice(0,3);
+  return {above, below};
+}
+
+// ------------------ Scoring ------------------
+function scoreFromIndicators(ind){
+  // returns {score, notes[]}
+  let score = 0; const notes = [];
+  try{
+    const e50 = last(ind.ema50), e200 = last(ind.ema200);
+    if(e50 && e200){ if(e50 > e200){ score += 1; notes.push('EMA50>EMA200'); } else { score -= 1; notes.push('EMA50<EMA200'); } }
+    const m20 = last(ind.ma20), m50 = last(ind.ma50);
+    if(m20 && m50){ if(m20 > m50) score += 0.5; else score -= 0.5; }
+    const macdHist = last(ind.macd && ind.macd.hist) || 0;
+    if(macdHist > 0){ score += 1; notes.push('MACD+'); } else if(macdHist < 0){ score -= 1; notes.push('MACD-'); }
+    const b = last(ind.bb);
+    if(b){
+      const lastP = ind.last;
+      if(lastP < b.lower){ score += 0.6; notes.push('Price<BB.lower'); }
+      else if(lastP > b.upper){ score -= 0.6; notes.push('Price>BB.upper'); }
+    }
+    const rsiVal = ind.rsiVal || 50;
+    if(rsiVal < 30){ score += 0.7; notes.push('RSI<30'); } else if(rsiVal > 70){ score -= 0.7; notes.push('RSI>70'); }
+    // Stochastic
+    if(ind.stoch){
+      const k = last(ind.stoch.k) || 0, d = last(ind.stoch.d) || 0;
+      if(k > d && k < 20){ score += 0.7; notes.push('Stoch bullish'); }
+      else if(k < d && k > 80){ score -= 0.7; notes.push('Stoch bearish'); }
+    }
+    // ADX strength
+    if(ind.adx){
+      const adxVal = last(ind.adx.adx) || 0;
+      if(adxVal > 25) score += 0.6;
+    }
+    // OBV slope
+    if(ind.obv && ind.obv.length >= 4){
+      const o = ind.obv; const slope = o[o.length-1] - o[o.length-4];
+      if(slope > 0) score += 0.5; else score -= 0.5;
+    }
+    // MFI extremes
+    if(ind.mfi){
+      const m = last(ind.mfi) || 50;
+      if(m < 20){ score += 0.6; notes.push('MFI<20'); } else if(m > 80){ score -= 0.6; notes.push('MFI>80'); }
+    }
+    // pattern
+    if(ind.pattern){
+      if(ind.pattern.toLowerCase().includes('bull')) score += 1;
+      if(ind.pattern.toLowerCase().includes('bear')) score -= 1;
+    }
+  }catch(e){
+    log('scoreFromIndicators error: ' + (e.message||e));
+  }
+  return {score, notes};
+}
+
+// RSI filter required for final signal
+function signalFromIndicators(ind, scoreObj, threshold=2.5){
+  const rsi = ind.rsiVal || 50;
+  if(rsi > 80){
+    if(scoreObj.score <= -threshold) return 'short';
+    return 'queue';
+  }
+  if(rsi < 20){
+    if(scoreObj.score >= threshold) return 'long';
+    return 'queue';
+  }
+  return 'queue';
+}
+
+function majorityDirection(signals){
+  let lw=0, sw=0, qw=0;
+  for(const s of signals){
+    if(s.sig === 'long') lw += s.weight || 1;
+    else if(s.sig === 'short') sw += s.weight || 1;
+    else qw += s.weight || 1;
+  }
+  if(lw > sw && lw > qw) return 'long';
+  if(sw > lw && sw > qw) return 'short';
+  return 'queue';
+}
+
+function detectFullAgreement(ind){
+  try{
+    let longVotes=0, shortVotes=0;
+    if(ind.ema50 && ind.ema200){
+      const e50 = last(ind.ema50), e200 = last(ind.ema200);
+      if(e50 > e200) longVotes++; else shortVotes++;
+    }
+    if(ind.macd){
+      const h = last(ind.macd.hist) || 0; if(h>0) longVotes++; else shortVotes++;
+    }
+    if(ind.rsiVal !== undefined){
+      if(ind.rsiVal < 30) longVotes++; else if(ind.rsiVal > 70) shortVotes++;
+    }
+    if(ind.stoch){
+      const k = last(ind.stoch.k) || 0, d = last(ind.stoch.d) || 0; if(k > d) longVotes++; else shortVotes++;
+    }
+    if(ind.obv && ind.obv.length >= 3){
+      if(ind.obv[ind.obv.length-1] > ind.obv[ind.obv.length-3]) longVotes++; else shortVotes++;
+    }
+    if(ind.mfi){
+      const m = last(ind.mfi) || 50; if(m < 30) longVotes++; else if(m > 70) shortVotes++;
+    }
+    return (longVotes > 0 && shortVotes === 0) || (shortVotes > 0 && longVotes === 0);
+  }catch(e){ return false; }
+}
+
+// Multi-TF dynamic level calc
+function calcDynamicLevelsMultiTF(entry, perTFanalysis, srNearest, side){
+  const levels = {};
+  for(const tf in perTFanalysis){
+    const p = perTFanalysis[tf];
+    if(!p || !p.ind) continue;
+    const ind = p.ind;
+    const atrVal = last(ind.atr) || 0;
+    const lastPrice = ind.last || entry;
+    let sl = side === 'long' ? lastPrice - atrVal * 1.2 : lastPrice + atrVal * 1.2;
+    if(side === 'long' && srNearest && srNearest.below && srNearest.below.length){
+      const s = Math.max(...srNearest.below);
+      if(s < lastPrice && s > sl) sl = s;
+    }
+    if(side === 'short' && srNearest && srNearest.above && srNearest.above.length){
+      const r = Math.min(...srNearest.above);
+      if(r > lastPrice && r < sl) sl = r;
+    }
+    let tp1 = side === 'long' ? lastPrice + atrVal * 1.5 : lastPrice - atrVal * 1.5;
+    let tp2 = side === 'long' ? lastPrice + atrVal * 2.5 : lastPrice - atrVal * 2.5;
+    let tp3 = side === 'long' ? lastPrice + atrVal * 4.0 : lastPrice - atrVal * 4.0;
+    if(side === 'long' && srNearest && srNearest.above && srNearest.above.length) tp1 = srNearest.above[0] || tp1;
+    if(side === 'short' && srNearest && srNearest.below && srNearest.below.length) tp1 = srNearest.below[0] || tp1;
+    if(side === 'long' && ind.rsiVal > 80) tp1 = Math.min(tp1, lastPrice + atrVal);
+    if(side === 'short' && ind.rsiVal < 20) tp1 = Math.max(tp1, lastPrice - atrVal);
+    levels[tf] = {sl, tp1, tp2, tp3};
+  }
+  const tfs = Object.keys(levels);
+  if(tfs.length === 0) return {sl: entry, tp1: entry, tp2: entry, tp3: entry, perTF: {}};
+  const sls = tfs.map(tf=> levels[tf].sl);
+  const slFinal = side === 'long' ? Math.max(...sls) : Math.min(...sls);
+  const tp1s = tfs.map(tf=> levels[tf].tp1);
+  const tp2s = tfs.map(tf=> levels[tf].tp2);
+  const tp3s = tfs.map(tf=> levels[tf].tp3);
+  const tp1Final = tp1s.reduce((a,b)=>a+b,0)/tp1s.length;
+  const tp2Final = tp2s.reduce((a,b)=>a+b,0)/tp2s.length;
+  const tp3Final = tp3s.reduce((a,b)=>a+b,0)/tp3s.length;
+  return {sl: slFinal, tp1: tp1Final, tp2: tp2Final, tp3: tp3Final, perTF: levels};
+}
+
+// ------------------ Fetch helpers (with proxy fallback) ------------------
+async function fetchWithProxyFallback(url){
+  try{
+    const r = await fetch(url, {cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    const ct = r.headers.get('content-type') || '';
+    if(ct.includes('application/json')) return await r.json();
+    const txt = await r.text();
+    try{ return JSON.parse(txt); } catch(e){ return txt; }
+  }catch(err){
+    log('Direct fetch failed: ' + err.message);
+    try{
+      const proxy = 'https://api.allorigins.win/raw?url=';
+      const r2 = await fetch(proxy + encodeURIComponent(url), {cache:'no-store'});
+      if(!r2.ok) throw new Error('Proxy HTTP ' + r2.status);
+      const ct2 = r2.headers.get('content-type') || '';
+      if(ct2.includes('application/json')) return await r2.json();
+      const txt = await r2.text();
+      try{ return JSON.parse(txt); }catch(e){ return txt; }
+    }catch(err2){
+      log('Proxy fetch failed: ' + err2.message);
+      throw err2;
+    }
+  }
+}
+
+async function fetchTickers(){
+  const url = 'https://fapi.binance.com/fapi/v1/ticker/24hr';
+  return await fetchWithProxyFallback(url);
+}
+async function fetchKlines(symbol, interval, limit){
+  const url = `https://fapi.binance.com/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${limit}`;
+  return await fetchWithProxyFallback(url);
+}
+function mapTfToBinance(tf){
+  const m = {'1m':'1m','5m':'5m','15m':'15m','30m':'30m','1h':'1h','4h':'4h','1d':'1d'};
+  return m[tf] || '1h';
+}
+
+// ------------------ Storage / history ------------------
+const HIST_KEY = 'zain_full_debug_hist_v1';
+function getHistory(){ try{ return JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); }catch(e){ return []; } }
+function appendHistory(entry){ const h = getHistory(); h.push(entry); localStorage.setItem(HIST_KEY, JSON.stringify(h)); }
+function exportHistory(){ const h = getHistory(); const blob = new Blob([JSON.stringify(h, null, 2)], {type:'application/json'}); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'zain_history.json'; a.click(); URL.revokeObjectURL(url); }
+
+// ------------------ Main Scan ------------------
+async function startScan(){
+  try{
+    $('#status').innerText = 'Scanning...';
+    log('Start scan');
+    $('#list').innerHTML = '';
+
+    const tfSel = [...$('#tf').selectedOptions].map(o=>o.value);
+    const timeframes = tfSel.length ? tfSel : ['1h'];
+    const displayTf = timeframes[0];
+    const limit = Math.max(50, Math.min(1000, +$('#limit'
